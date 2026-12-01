@@ -80,6 +80,7 @@ final class SkiMapStore: ObservableObject {
     @Published var data: SkiMapData?
     @Published var loading = false
     @Published var error: String?
+    @Published var status = ""
 
     // Obszar: Madonna di Campiglio, Pinzolo, Folgarida, Marilleva (z zapasem)
     private let bbox = "46.15,10.70,46.40,10.95"   // south,west,north,east
@@ -103,7 +104,7 @@ final class SkiMapStore: ObservableObject {
             data = fresh
             try? JSONEncoder().encode(fresh).write(to: cacheURL, options: .atomic)
         } catch {
-            self.error = "Nie udało się pobrać mapy tras (serwer map jest przeciążony?). Spróbuj ponownie za chwilę przyciskiem ↻."
+            self.error = "Nie udało się pobrać mapy tras (\(error.localizedDescription)). Spróbuj ponownie przyciskiem ↻."
         }
     }
 
@@ -119,46 +120,50 @@ final class SkiMapStore: ObservableObject {
 
     private func fetch() async throws -> SkiMapData {
         let lifts = "chair_lift|gondola|cable_car|mixed_lift|drag_lift|t-bar|j-bar|platter|magic_carpet|rope_tow"
-        let query = """
-        [out:json][timeout:60];
-        (
-          way["piste:type"="downhill"](\(bbox));
-          way["aerialway"~"^(\(lifts))$"](\(bbox));
-        );
-        out tags geom;
-        """
-        // publiczne serwery Overpass bywają przeciążone (HTTP 502/429) – próbujemy kolejno kilku
+        let queryA = "[out:json][timeout:25];way[\"piste:type\"=\"downhill\"](\(bbox));out tags geom;"
+        let queryB = "[out:json][timeout:25];way[\"aerialway\"~\"^(\(lifts))$\"](\(bbox));out tags geom;"
+        let a = try await request(queryA, part: "trasy")
+        let b = try await request(queryB, part: "wyciągi")
+        let ra = try JSONDecoder().decode(Resp.self, from: a)
+        let rb = try JSONDecoder().decode(Resp.self, from: b)
+        return build(ra.elements + rb.elements)
+    }
+
+    /// Publiczne serwery Overpass bywają przeciążone – próbujemy kolejno kilku, każdy z krótkim limitem czasu.
+    private func request(_ query: String, part: String) async throws -> Data {
         let endpoints = ["https://overpass-api.de/api/interpreter",
+                         "https://z.overpass-api.de/api/interpreter",
+                         "https://lz4.overpass-api.de/api/interpreter",
                          "https://overpass.private.coffee/api/interpreter",
                          "https://overpass.kumi.systems/api/interpreter",
-                         "https://maps.mail.ru/osm/tools/overpass/api/interpreter"]
-        let enc = query.addingPercentEncoding(withAllowedCharacters: .alphanumerics) ?? ""
-        var received: Data?
-        var lastError: Error = URLError(.badServerResponse)
-        outer: for ep in endpoints {
-            for attempt in 1...2 {
-                var req = URLRequest(url: URL(string: ep)!)
-                req.httpMethod = "POST"
-                req.timeoutInterval = 80
-                req.setValue("application/x-www-form-urlencoded", forHTTPHeaderField: "Content-Type")
-                req.setValue("SkiTracker/1.0", forHTTPHeaderField: "User-Agent")
-                req.httpBody = "data=\(enc)".data(using: .utf8)
-                do {
-                    let (data, resp) = try await URLSession.shared.data(for: req)
-                    guard (resp as? HTTPURLResponse)?.statusCode == 200 else { throw URLError(.badServerResponse) }
-                    received = data
-                    break outer
-                } catch {
-                    lastError = error
-                    if attempt == 1 { try? await Task.sleep(nanoseconds: 2_000_000_000) }
-                }
+                         "https://overpass.osm.ch/api/interpreter"]
+        var allowed = CharacterSet.alphanumerics
+        allowed.insert(charactersIn: "-._~")
+        let enc = query.addingPercentEncoding(withAllowedCharacters: allowed) ?? ""
+        var lastError = "brak odpowiedzi"
+        for (i, ep) in endpoints.enumerated() {
+            status = "Pobieram \(part)… serwer \(i + 1)/\(endpoints.count)"
+            var req = URLRequest(url: URL(string: ep)!)
+            req.httpMethod = "POST"
+            req.timeoutInterval = 30
+            req.setValue("application/x-www-form-urlencoded", forHTTPHeaderField: "Content-Type")
+            req.setValue("SkiTracker/1.0 (iOS)", forHTTPHeaderField: "User-Agent")
+            req.httpBody = "data=\(enc)".data(using: .utf8)
+            do {
+                let (d, resp) = try await URLSession.shared.data(for: req)
+                let code = (resp as? HTTPURLResponse)?.statusCode ?? 0
+                if code == 200 { return d }
+                lastError = "HTTP \(code)"
+            } catch {
+                lastError = error.localizedDescription
             }
         }
-        guard let d = received else { throw lastError }
-        let r = try JSONDecoder().decode(Resp.self, from: d)
+        throw NSError(domain: "overpass", code: 1, userInfo: [NSLocalizedDescriptionKey: lastError])
+    }
 
+    private func build(_ elements: [Resp.El]) -> SkiMapData {
         var pistes: [Piste] = [], liftList: [Lift] = []
-        for e in r.elements {
+        for e in elements {
             guard let g = e.geometry, g.count > 1, let t = e.tags else { continue }
             let coords = g.map { Coord(lat: $0.lat, lon: $0.lon) }
             let name = t["name"] ?? t["piste:name"] ?? t["ref"] ?? "Bez nazwy"
