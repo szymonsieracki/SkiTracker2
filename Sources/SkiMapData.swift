@@ -90,7 +90,18 @@ final class SkiMapStore: ObservableObject {
             .appendingPathComponent("skimap.json")
     }
 
+    /// Dane wgrane na stałe do aplikacji (plik overpass.json z OpenStreetMap) – działają bez internetu.
+    private func loadBundled() -> SkiMapData? {
+        guard let url = Bundle.main.url(forResource: "skimap", withExtension: "json")
+                ?? Bundle.main.url(forResource: "overpass", withExtension: "json"),
+              let d = try? Data(contentsOf: url),
+              let r = try? JSONDecoder().decode(Resp.self, from: d) else { return nil }
+        let m = build(r.elements)
+        return m.pistes.isEmpty && m.lifts.isEmpty ? nil : m
+    }
+
     func load(force: Bool = false) async {
+        if !force, let b = loadBundled() { data = b; error = nil; return }
         if data == nil, let d = try? Data(contentsOf: cacheURL),
            let cached = try? JSONDecoder().decode(SkiMapData.self, from: d) {
             data = cached
