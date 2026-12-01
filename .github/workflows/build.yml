@@ -11,6 +11,22 @@ jobs:
     steps:
       - uses: actions/checkout@v4
 
+      - name: Pobierz trasy i wyciągi z OpenStreetMap (wbudowane w aplikację)
+        run: |
+          mkdir -p Resources
+          Q='[out:json][timeout:90];(way["piste:type"="downhill"](46.15,10.70,46.40,10.95);way["aerialway"~"^(chair_lift|gondola|cable_car|mixed_lift|drag_lift|t-bar|j-bar|platter|magic_carpet|rope_tow)$"](46.15,10.70,46.40,10.95););out tags geom;'
+          for ep in https://overpass-api.de/api/interpreter https://overpass.private.coffee/api/interpreter https://overpass.kumi.systems/api/interpreter https://z.overpass-api.de/api/interpreter; do
+            for i in 1 2 3; do
+              rm -f Resources/skimap.json
+              curl -s -f -m 150 -A "SkiTracker-build" --data-urlencode "data=$Q" "$ep" -o Resources/skimap.json || true
+              if [ -f Resources/skimap.json ] && [ "$(wc -c < Resources/skimap.json)" -gt 50000 ] && grep -q '"elements"' Resources/skimap.json; then
+                echo "OK: $ep ($(wc -c < Resources/skimap.json) bajtów)"; break 2
+              fi
+              echo "Próba $i nieudana: $ep"; sleep 8
+            done
+          done
+          if [ ! -f Resources/skimap.json ]; then echo "UWAGA: nie pobrano danych – aplikacja pobierze je sama"; rm -f Resources/skimap.json; touch Resources/.keep; fi
+
       - name: Install XcodeGen
         run: brew install xcodegen
 
