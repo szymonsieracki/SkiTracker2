@@ -211,7 +211,7 @@ struct SkiAreaMapView: View {
             .onMapCameraChange(frequency: .onEnd) { ctx in span = ctx.region.span.latitudeDelta }
 
             VStack(spacing: 4) {
-                if skiMap.loading { ProgressView("Pobieram trasy…") }
+                if skiMap.loading { ProgressView(skiMap.status.isEmpty ? "Pobieram trasy…" : skiMap.status) }
                 if let e = skiMap.error { Text(e).font(.caption).foregroundStyle(.red) }
                 if let d = skiMap.data {
                     Text("\(d.pistes.count) tras · \(d.lifts.count) wyciągów · © współtwórcy OpenStreetMap")
